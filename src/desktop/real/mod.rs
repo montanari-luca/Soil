@@ -17,7 +17,9 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel, sync_channel};
 use std::time::Duration;
 
-use enigo::{Axis, Coordinate, Direction as Press, Enigo, Keyboard, Mouse, Settings};
+#[cfg(not(windows))]
+use enigo::Coordinate;
+use enigo::{Axis, Direction as Press, Enigo, Keyboard, Mouse, Settings};
 
 pub use os::NativeDialog;
 use os::Os;
@@ -103,6 +105,12 @@ struct Local {
 /// The displays, the main one first, in an order that stays the same between calls.
 fn monitors() -> Res<Vec<(xcap::Monitor, Display)>> {
     let mut all = Vec::new();
+    #[cfg(target_os = "linux")]
+    let areas = if os::is_wayland() {
+        Vec::new()
+    } else {
+        os::display_areas()?
+    };
     for m in xcap::Monitor::all().map_err(|e| format!("can't list the displays: {e}"))? {
         let read = || -> xcap::XCapResult<Display> {
             Ok(Display {
@@ -114,10 +122,15 @@ fn monitors() -> Res<Vec<(xcap::Monitor, Display)>> {
                     m.height()?.into(),
                 ),
                 scale: m.scale_factor()?.into(),
-                main: m.is_primary()?,
+                main: m.is_primary().unwrap_or(false),
             })
         };
-        let display = read().map_err(|e| format!("can't read a display's size: {e}"))?;
+        #[cfg_attr(not(target_os = "linux"), expect(unused_mut))]
+        let mut display = read().map_err(|e| format!("can't read a display's size: {e}"))?;
+        #[cfg(target_os = "linux")]
+        if let Some((_, area)) = areas.iter().find(|(name, _)| *name == display.name) {
+            display.area = *area;
+        }
         all.push((m, display));
     }
     if all.is_empty() {
@@ -167,6 +180,9 @@ impl Local {
         if let Some(portal) = self.os.portal()? {
             return portal.move_pointer(to);
         }
+        #[cfg(windows)]
+        return os::move_pointer(to);
+        #[cfg(not(windows))]
         self.input()?
             .move_mouse(to.x.round() as i32, to.y.round() as i32, Coordinate::Abs)
             .map_err(failed("moving the pointer"))
@@ -321,7 +337,11 @@ fn named(key: Key) -> Res<enigo::Key> {
 
 /// The file whose lock means "this Soil controls the computer". One per user.
 fn lock_file() -> Res<PathBuf> {
-    let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let var = |name: &str| {
+        std::env::var_os(name)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
     let dir = if cfg!(target_os = "macos") {
         var("HOME").map(|h| h.join("Library/Caches/soil"))
     } else if cfg!(windows) {
@@ -493,6 +513,7 @@ impl Desktop for Real {
 
 /// Run a program that ends by itself, and pass its complaint on. Its output never reaches Soil's own stdout, which
 /// belongs to MCP.
+#[cfg(not(target_os = "linux"))]
 fn finish(command: &mut std::process::Command) -> Res<String> {
     let name = command.get_program().to_string_lossy().into_owned();
     let output = command
@@ -513,7 +534,8 @@ mod tests {
 
     #[test]
     fn the_lock_has_one_owner_at_a_time() {
-        let path = std::env::temp_dir().join(format!("soil-test-{}/control.lock", uuid::Uuid::new_v4()));
+        let path =
+            std::env::temp_dir().join(format!("soil-test-{}/control.lock", uuid::Uuid::new_v4()));
         let first = take_lock(path.clone()).unwrap();
         assert!(take_lock(path.clone()).is_err_and(|e| e.contains("another app")));
         drop(first);

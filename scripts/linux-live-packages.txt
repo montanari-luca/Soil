@@ -1,0 +1,12 @@
+dbus-x11
+libxcursor1
+libxi6
+libxkbcommon-x11-0
+libxrandr2
+openbox
+x11-xkb-utils
+xauth
+xkb-data
+xterm
+xvfb
+zenity

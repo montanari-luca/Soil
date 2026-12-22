@@ -9,6 +9,7 @@ use crate::policy::{Element, Role};
 struct Says {
     answer: Answer,
     asked: StdMutex<Vec<Question>>,
+    patience: StdMutex<Duration>,
     during: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -21,6 +22,7 @@ impl Says {
         Self {
             answer,
             asked: StdMutex::default(),
+            patience: StdMutex::default(),
             during: Box::new(during),
         }
     }
@@ -40,7 +42,8 @@ impl Says {
 }
 
 impl Asker for Says {
-    fn ask(&self, question: &Question, _: Duration, _: &CancellationToken) -> Answer {
+    fn ask(&self, question: &Question, patience: Duration, _: &CancellationToken) -> Answer {
+        *self.patience.lock().unwrap() = patience;
         self.asked.lock().unwrap().push(question.clone());
         (self.during)();
         self.answer.clone()
@@ -48,13 +51,17 @@ impl Asker for Says {
 }
 
 fn soil(desktop: &Arc<Fake>, mode: Mode) -> Soil {
-    let settings = Settings {
+    Soil::new(desktop.clone(), settings(mode), CancellationToken::new())
+}
+
+fn settings(mode: Mode) -> Settings {
+    Settings {
         mode,
         ask_timeout: Duration::from_secs(45),
         max_edge: 1000,
         format: ImageFormat::Jpeg,
-    };
-    Soil::new(desktop.clone(), settings, CancellationToken::new())
+        budget: BUDGET,
+    }
 }
 
 fn call(action: Action) -> ActionCall {
@@ -184,10 +191,23 @@ fn other_displays_have_their_own_positions() {
 fn windows_and_the_pointer_are_placed_in_the_last_image() {
     let desktop = Fake::new();
     let soil = soil(&desktop, Mode::Auto);
-    assert!(soil.list_windows().text.starts_with("Notes | \"Notes window\" | focused"));
+    assert!(
+        soil.list_windows()
+            .text
+            .starts_with("Notes | \"Notes window\" | focused")
+    );
     soil.screenshot(None, None);
-    assert!(soil.list_windows().text.contains("800 x 600 at 100, 100 in the last image"));
-    assert!(soil.screen_info().text.replace([' ', '\n'], "").contains("\"pointer_in_last_image\":[500,400]"));
+    assert!(
+        soil.list_windows()
+            .text
+            .contains("800 x 600 at 100, 100 in the last image")
+    );
+    assert!(
+        soil.screen_info()
+            .text
+            .replace([' ', '\n'], "")
+            .contains("\"pointer_in_last_image\":[500,400]")
+    );
     soil.screenshot(Some(2), None);
     assert!(soil.list_windows().text.contains("not in the last image"));
 }
@@ -475,13 +495,26 @@ fn a_menu_that_closed_during_the_question_needs_no_second_yes() {
     assert!(reply.text.contains("open it again"), "{}", reply.text);
     assert!(desktop.inputs().is_empty());
     // Opening the menu again is another action, with its own question.
-    desktop.with(|s| s.under_pointer.element = Some(Element { label: "File".into(), ..item.clone() }));
+    desktop.with(|s| {
+        s.under_pointer.element = Some(Element {
+            label: "File".into(),
+            ..item.clone()
+        })
+    });
     let still = Says::new(Answer::Allow);
-    assert!(run(&soil, &click(10.0, 10.0), &still).text.starts_with("Done"));
+    assert!(
+        run(&soil, &click(10.0, 10.0), &still)
+            .text
+            .starts_with("Done")
+    );
     assert_eq!(still.count(), 1);
     // The item itself runs on the first yes, once.
     desktop.with(|s| s.under_pointer.element = Some(item));
-    assert!(run(&soil, &click(300.0, 200.0), &still).text.starts_with("Done"));
+    assert!(
+        run(&soil, &click(300.0, 200.0), &still)
+            .text
+            .starts_with("Done")
+    );
     assert_eq!(still.count(), 1);
     run(&soil, &click(300.0, 200.0), &still);
     assert_eq!(still.count(), 2);
@@ -501,7 +534,9 @@ fn an_unused_yes_is_not_good_for_anything_else() {
     let soil = soil(&desktop, Mode::Manual);
     soil.screenshot(None, None);
     let page = desktop.clone();
-    let yes = Says::after(Answer::Allow, move || page.with(|s| s.under_pointer.element = button("Delete")));
+    let yes = Says::after(Answer::Allow, move || {
+        page.with(|s| s.under_pointer.element = button("Delete"))
+    });
     run(&soil, &click(300.0, 200.0), &yes);
     let no = Says::new(Answer::Deny);
     assert!(run(&soil, &click(300.0, 200.0), &no).failed);
@@ -519,7 +554,11 @@ fn a_target_nobody_could_name_needs_a_new_yes() {
     let yes = Says::after(Answer::Allow, move || {
         page.with(|s| s.under_pointer = target("Other", "other", 5));
     });
-    assert!(run(&soil, &click(300.0, 200.0), &yes).text.starts_with("Nothing was done"));
+    assert!(
+        run(&soil, &click(300.0, 200.0), &yes)
+            .text
+            .starts_with("Nothing was done")
+    );
     desktop.with(|s| s.under_pointer = target("Notes", "com.apple.Notes", 1));
     let no = Says::new(Answer::Deny);
     run(&soil, &click(300.0, 200.0), &no);
@@ -780,4 +819,46 @@ fn actions_take_turns() {
         assert_eq!(one[0], "Modifier(Meta) down");
         assert_eq!(one[3], "Modifier(Meta) up");
     }
+}
+
+#[test]
+fn an_answer_gets_only_what_is_left_of_the_call() {
+    let desktop = Fake::new();
+    let short = Settings {
+        budget: RESERVE + Duration::from_secs(2),
+        ..settings(Mode::Manual)
+    };
+    let soil = Soil::new(desktop.clone(), short, CancellationToken::new());
+    let no = Says::new(Answer::Deny);
+    run(&soil, &keys("a"), &no);
+    let patience = *no.patience.lock().unwrap();
+    assert!(
+        patience <= Duration::from_secs(2) && patience > Duration::from_secs(1),
+        "{patience:?}"
+    );
+}
+
+#[test]
+fn closing_lets_go_of_a_button_held_in_a_drag() {
+    let desktop = Fake::new();
+    let soil = soil(&desktop, Mode::Autopilot);
+    soil.screenshot(None, None);
+    let drag = call(Action::Drag {
+        from: (0.0, 100.0),
+        to: (999.0, 799.0),
+        button: Button::Left,
+    });
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| quietly(&soil, &drag));
+        while desktop.with(|s| s.held.is_empty()) {
+            sleep(Duration::from_millis(1));
+        }
+        soil.close();
+        assert!(desktop.with(|s| s.held.is_empty()));
+        assert_eq!(running.join().unwrap().text, "cancelled");
+    });
+    assert!(
+        quietly(&soil, &keys("a")).failed,
+        "nothing runs after closing"
+    );
 }

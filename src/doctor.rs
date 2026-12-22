@@ -15,12 +15,10 @@ pub fn examine(desktop: &dyn Desktop) -> Report {
     let allowed = status.screen_recording != Some(false) && status.accessibility != Some(false);
     let displays = desktop.displays();
     // Without the permission macOS gives a picture of the empty desktop, which proves nothing.
-    let capture = (allowed && !status.locked).then(|| desktop.capture(0).map(|f| f.image.dimensions()));
+    let capture =
+        (allowed && !status.locked).then(|| desktop.capture(0).map(|f| f.image.dimensions()));
     let windows = desktop.windows().map(|w| w.len());
-    let ok = allowed
-        && !status.locked
-        && displays.is_ok()
-        && matches!(capture, Some(Ok(_)));
+    let ok = allowed && !status.locked && displays.is_ok() && matches!(capture, Some(Ok(_)));
 
     let yes_no = |permission: Option<bool>| match permission {
         Some(true) => "allowed",
@@ -28,10 +26,17 @@ pub fn examine(desktop: &dyn Desktop) -> Report {
         None => "not needed on this system",
     };
     let mut lines = vec![
-        format!("Soil {} on {}", env!("CARGO_PKG_VERSION"), std::env::consts::OS),
+        format!(
+            "Soil {} on {}",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS
+        ),
         format!("Screen recording: {}", yes_no(status.screen_recording)),
         format!("Accessibility:    {}", yes_no(status.accessibility)),
-        format!("Screen locked:    {}", if status.locked { "yes" } else { "no" }),
+        format!(
+            "Screen locked:    {}",
+            if status.locked { "yes" } else { "no" }
+        ),
     ];
     match &displays {
         Ok(all) => lines.extend(all.iter().enumerate().map(|(i, d)| {
@@ -57,7 +62,12 @@ pub fn examine(desktop: &dyn Desktop) -> Report {
         Ok(n) => format!("Windows:          {n} open"),
         Err(e) => format!("Windows:          {e}"),
     });
-    lines.extend(status.limits.iter().map(|l| format!("Limit:            {l}")));
+    lines.extend(
+        status
+            .limits
+            .iter()
+            .map(|l| format!("Limit:            {l}")),
+    );
     if !allowed {
         lines.push(String::new());
         lines.push(
@@ -67,7 +77,11 @@ pub fn examine(desktop: &dyn Desktop) -> Report {
         );
     }
     lines.push(String::new());
-    lines.push(if ok { "Ready.".into() } else { "Not ready.".into() });
+    lines.push(if ok {
+        "Ready.".into()
+    } else {
+        "Not ready.".into()
+    });
 
     let json = json!({
         "version": env!("CARGO_PKG_VERSION"),

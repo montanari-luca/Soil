@@ -27,10 +27,12 @@ pub struct Settings {
     pub ask_timeout: Duration,
     pub max_edge: u32,
     pub format: ImageFormat,
+    /// How long a call may take in all.
+    pub budget: Duration,
 }
 
 /// Hosts commonly give up on a call after 60 seconds.
-const BUDGET: Duration = Duration::from_secs(55);
+pub const BUDGET: Duration = Duration::from_secs(55);
 /// What acting and settling need after the last wait.
 const RESERVE: Duration = Duration::from_secs(5);
 const SETTLE_AT_LEAST: Duration = Duration::from_millis(150);
@@ -466,7 +468,7 @@ impl Soil {
         asker: &dyn Asker,
         cancel: &CancellationToken,
     ) -> Outcome {
-        let deadline = Instant::now() + BUDGET;
+        let deadline = Instant::now() + self.0.settings.budget;
         let turn = loop {
             match self.0.turn.try_lock() {
                 Ok(turn) => break turn,
@@ -881,7 +883,9 @@ impl Soil {
         let same = |now: &Target| {
             let id = |t: &Target| t.window.as_ref().map(|w| w.id);
             let same_element = match (&target.element, &now.element) {
-                (Some(b), Some(n)) => b.role == n.role && b.label == n.label && b.secure == n.secure,
+                (Some(b), Some(n)) => {
+                    b.role == n.role && b.label == n.label && b.secure == n.secure
+                }
                 (None, _) => true,
                 (Some(_), None) => false,
             };
@@ -900,7 +904,10 @@ impl Soil {
                 return Ok(());
             }
         }
-        let known = target.element.as_ref().is_some_and(|e| !e.label.trim().is_empty());
+        let known = target
+            .element
+            .as_ref()
+            .is_some_and(|e| !e.label.trim().is_empty());
         let again = if known {
             self.state().unused_yes = Some(UnusedYes {
                 question: question.clone(),
@@ -1036,8 +1043,9 @@ impl Soil {
                 }
             }
             Work::OpenApp(app) => {
+                let before = desktop.focused();
                 desktop.open_app(app)?;
-                self.wait_for_app(app, cancel)?;
+                self.wait_for_app(app, &before, cancel)?;
             }
             Work::ReadClipboard => {
                 let text = desktop.read_clipboard()?;
@@ -1102,13 +1110,23 @@ impl Soil {
         Ok(format!("Done: typed {total} characters. "))
     }
 
-    /// Starting an app takes a moment: wait until it has the focus, for up to 8 seconds.
-    fn wait_for_app(&self, app: &Installed, cancel: &CancellationToken) -> Result<(), String> {
-        let until = Instant::now() + Duration::from_secs(8);
+    /// Starting an app takes a moment: wait until it, or a new window, has the focus.
+    fn wait_for_app(
+        &self,
+        app: &Installed,
+        before: &Target,
+        cancel: &CancellationToken,
+    ) -> Result<(), String> {
+        let id = |t: &Target| t.window.as_ref().map(|w| w.id);
+        let until = Instant::now() + Duration::from_secs(6);
         while Instant::now() < until {
             self.keep_going(cancel)?;
-            let front = self.desktop().focused().app;
-            if front.is_none_or(|f| f.id == app.app.id || f.name == app.app.name) {
+            let now = self.desktop().focused();
+            let is_it = now
+                .app
+                .as_ref()
+                .is_some_and(|f| f.id == app.app.id || f.name.eq_ignore_ascii_case(&app.app.name));
+            if is_it || (id(&now).is_some() && id(&now) != id(before)) {
                 break;
             }
             sleep(TICK);

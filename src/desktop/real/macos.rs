@@ -54,7 +54,8 @@ pub fn pointer() -> Option<Point> {
 }
 
 pub fn double_click_time() -> Duration {
-    Duration::try_from_secs_f64(NSEvent::doubleClickInterval()).unwrap_or(Duration::from_millis(500))
+    Duration::try_from_secs_f64(NSEvent::doubleClickInterval())
+        .unwrap_or(Duration::from_millis(500))
 }
 
 type Dict = CFDictionary<CFString, CFType>;
@@ -103,7 +104,9 @@ impl Os {
             locked,
             limits: match session {
                 Some(_) => Vec::new(),
-                None => vec!["There is no desktop session, so nothing can be seen or controlled.".into()],
+                None => vec![
+                    "There is no desktop session, so nothing can be seen or controlled.".into(),
+                ],
             },
         }
     }
@@ -142,9 +145,10 @@ impl Os {
                 continue;
             };
             let mut bounds = CGRect::default();
-            let known = read::<CFDictionary>(dict, unsafe { kCGWindowBounds }).is_some_and(|b| unsafe {
-                CGRectMakeWithDictionaryRepresentation(Some(&b), &mut bounds)
-            });
+            let known =
+                read::<CFDictionary>(dict, unsafe { kCGWindowBounds }).is_some_and(|b| unsafe {
+                    CGRectMakeWithDictionaryRepresentation(Some(&b), &mut bounds)
+                });
             let alpha = read::<CFNumber>(dict, unsafe { kCGWindowAlpha }).and_then(|n| n.as_f64());
             if !known || alpha == Some(0.0) || bounds.size.width < 2.0 || bounds.size.height < 2.0 {
                 continue;
@@ -281,8 +285,9 @@ impl Os {
         let app = Ax(unsafe { AXUIElement::new_application(window.pid as i32) });
         let fronted = app.set("AXFrontmost", CFBoolean::new(true));
         if !fronted {
-            let running = NSRunningApplication::runningApplicationWithProcessIdentifier(window.pid as i32)
-                .ok_or_else(|| format!("{} isn't running any more", window.app.name))?;
+            let running =
+                NSRunningApplication::runningApplicationWithProcessIdentifier(window.pid as i32)
+                    .ok_or_else(|| format!("{} isn't running any more", window.app.name))?;
             running.activateWithOptions(NSApplicationActivationOptions::empty());
         }
         let same = |w: &Ax| w.area().is_some_and(|a| a == window.area);
@@ -298,11 +303,8 @@ impl Os {
         let (code, shift) = layout::find(c).ok_or_else(|| {
             format!("no key types \"{c}\" on the current keyboard layout. Use type_text for text.")
         })?;
-        let step = |input: &mut Enigo, code| {
-            input
-                .raw(code, press(down))
-                .map_err(failed("the key"))
-        };
+        let step =
+            |input: &mut Enigo, code| input.raw(code, press(down)).map_err(failed("the key"));
         let held = input.held().1.contains(&layout::SHIFT);
         if down {
             if shift && !held {
@@ -349,8 +351,11 @@ impl Ax {
     fn at(&self, point: Point) -> Option<Ax> {
         let mut found: *const AXUIElement = std::ptr::null();
         let error = unsafe {
-            self.0
-                .copy_element_at_position(point.x as f32, point.y as f32, NonNull::from(&mut found))
+            self.0.copy_element_at_position(
+                point.x as f32,
+                point.y as f32,
+                NonNull::from(&mut found),
+            )
         };
         let found = NonNull::new(found.cast_mut())?;
         // SAFETY: "copy" hands over a reference.
@@ -423,12 +428,22 @@ impl Ax {
             let kind = e.string("AXRole")?;
             let subrole = e.string("AXSubrole").unwrap_or_default();
             match kind.as_str() {
-                "AXButton" | "AXLink" | "AXMenuItem" | "AXMenuBarItem" | "AXCheckBox"
-                | "AXRadioButton" | "AXPopUpButton" | "AXMenuButton" | "AXDisclosureTriangle"
+                "AXButton"
+                | "AXLink"
+                | "AXMenuItem"
+                | "AXMenuBarItem"
+                | "AXCheckBox"
+                | "AXRadioButton"
+                | "AXPopUpButton"
+                | "AXMenuButton"
+                | "AXDisclosureTriangle"
                 | "AXDockItem" => {
                     return Some(Element {
                         role: Role::Control,
-                        label: e.label(Role::Control, until).or(own_label).unwrap_or_default(),
+                        label: e
+                            .label(Role::Control, until)
+                            .or(own_label)
+                            .unwrap_or_default(),
                         secure: false,
                     });
                 }
@@ -513,7 +528,10 @@ mod layout {
     pub fn find(c: char) -> Option<(u16, bool)> {
         let current = unsafe { TISCopyCurrentKeyboardLayoutInputSource() };
         search(current, c).or_else(|| {
-            search(unsafe { TISCopyCurrentASCIICapableKeyboardLayoutInputSource() }, c)
+            search(
+                unsafe { TISCopyCurrentASCIICapableKeyboardLayoutInputSource() },
+                c,
+            )
         })
     }
 
@@ -576,7 +594,8 @@ pub fn installed() -> Res<Vec<Installed>> {
     let files = NSFileManager::defaultManager();
     let mut all = Vec::new();
     for path in bundles {
-        let (Some(launch), Some(name)) = (path.to_str(), path.file_stem().and_then(|n| n.to_str())) else {
+        let (Some(launch), Some(name)) = (path.to_str(), path.file_stem().and_then(|n| n.to_str()))
+        else {
             continue;
         };
         let at = NSString::from_str(launch);
@@ -586,7 +605,10 @@ pub fn installed() -> Res<Vec<Installed>> {
             .unwrap_or_default();
         let shown = files.displayNameAtPath(&at).to_string();
         let shown = shown.strip_suffix(".app").unwrap_or(&shown);
-        for name in [Some(name), (shown != name).then_some(shown)].into_iter().flatten() {
+        for name in [Some(name), (shown != name).then_some(shown)]
+            .into_iter()
+            .flatten()
+        {
             all.push(Installed {
                 app: App {
                     name: name.into(),
@@ -621,9 +643,12 @@ pub struct NativeDialog;
 
 impl Dialog for NativeDialog {
     fn show(&self, text: &str, patience: Duration, cancel: &CancellationToken) -> Answer {
-        let (title, details) = text.split_once("\n\n").unwrap_or(("Allow this action?", text));
+        let (title, details) = text
+            .split_once("\n\n")
+            .unwrap_or(("Allow this action?", text));
         let text = |t: &str| CFString::from_str(t);
-        let (title, details, deny, allow) = (text(title), text(details), text("Deny"), text("Allow"));
+        let (title, details, deny, allow) =
+            (text(title), text(details), text("Deny"), text("Allow"));
         let keys = unsafe {
             [
                 kCFUserNotificationAlertHeaderKey,
@@ -659,7 +684,9 @@ impl Dialog for NativeDialog {
             if waited == 0 {
                 return match response & 0b11 {
                     r if r == kCFUserNotificationAlternateResponse => Answer::Allow,
-                    r if r == kCFUserNotificationCancelResponse && Instant::now() + Duration::from_secs(1) >= until => {
+                    r if r == kCFUserNotificationCancelResponse
+                        && Instant::now() + Duration::from_secs(1) >= until =>
+                    {
                         Answer::Silence
                     }
                     _ => Answer::Deny,
@@ -668,7 +695,11 @@ impl Dialog for NativeDialog {
             let expired = Instant::now() >= until;
             if cancel.is_cancelled() || expired {
                 alert.cancel();
-                return if expired { Answer::Silence } else { Answer::Deny };
+                return if expired {
+                    Answer::Silence
+                } else {
+                    Answer::Deny
+                };
             }
         }
     }

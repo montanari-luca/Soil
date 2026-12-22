@@ -57,6 +57,7 @@ impl Options {
             ask_timeout: Duration::from_secs(self.ask_timeout),
             max_edge: self.max_edge,
             format: self.image_format,
+            budget: pipeline::BUDGET,
         }
     }
 }

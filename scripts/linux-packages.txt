@@ -1,0 +1,11 @@
+clang
+libdbus-1-dev
+libegl1-mesa-dev
+libgbm-dev
+libpipewire-0.3-dev
+libwayland-dev
+libxcb-randr0-dev
+libxcb-shm0-dev
+libxcb1-dev
+libxkbcommon-dev
+pkg-config

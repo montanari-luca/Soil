@@ -35,6 +35,10 @@ pub struct App {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Role {
+    #[cfg_attr(
+        target_os = "linux",
+        expect(dead_code, reason = "Linux doesn't tell yet")
+    )]
     /// Something that acts when pressed: a button, link, menu item, checkbox.
     Control,
     /// Something to type in. Its label describes it and isn't a command.

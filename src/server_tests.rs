@@ -21,6 +21,8 @@ struct Host {
     version: ProtocolVersion,
     answer: ElicitationAction,
     questions: Arc<Mutex<Vec<String>>>,
+    /// How long the user takes to answer.
+    thinks: Duration,
 }
 
 impl Host {
@@ -30,6 +32,7 @@ impl Host {
             version,
             answer,
             questions: Arc::default(),
+            thinks: Duration::ZERO,
         }
     }
 }
@@ -52,6 +55,7 @@ impl ClientHandler for Host {
         if let ElicitRequestParams::FormElicitationParams { message, .. } = request {
             self.questions.lock().unwrap().push(message);
         }
+        tokio::time::sleep(self.thinks).await;
         Ok(ElicitResult::new(self.answer.clone()))
     }
 }
@@ -74,13 +78,18 @@ struct Setup {
 }
 
 async fn setup(mode: Mode, way: AskWay, host: Host) -> Setup {
+    setup_with(mode, way, host, Duration::from_secs(45)).await
+}
+
+async fn setup_with(mode: Mode, way: AskWay, host: Host, ask_timeout: Duration) -> Setup {
     let desktop = Fake::new();
     let dialog = Arc::new(NoDialog::default());
     let settings = Settings {
         mode,
-        ask_timeout: Duration::from_secs(45),
+        ask_timeout,
         max_edge: 800,
         format: ImageFormat::Jpeg,
+        budget: crate::pipeline::BUDGET,
     };
     let soil = Soil::new(desktop.clone(), settings, CancellationToken::new());
     let server = Server::new(soil.clone(), way, dialog.clone());
@@ -227,6 +236,24 @@ async fn without_a_host_that_asks_there_is_the_dialog_or_a_refusal() {
         text(&refused)
     );
     assert!(s.desktop.inputs().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_answer_in_time_is_a_no() {
+    let host = Host {
+        thinks: Duration::from_secs(3),
+        ..Host::new(ProtocolVersion::V_2025_11_25, ElicitationAction::Accept)
+    };
+    let s = setup_with(Mode::Manual, AskWay::Auto, host, Duration::from_millis(300)).await;
+    let late = use_tool(&s, TYPE, hello()).await;
+    assert_eq!(late.is_error, Some(true));
+    assert!(
+        text(&late).contains("didn't answer in time"),
+        "{}",
+        text(&late)
+    );
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(s.desktop.inputs().is_empty(), "a late yes does nothing");
 }
 
 #[tokio::test(flavor = "multi_thread")]
