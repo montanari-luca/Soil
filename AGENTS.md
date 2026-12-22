@@ -13,4 +13,6 @@ Rules that aren't obvious from the code:
 - Input is never retried.
 - `Soil.state.pointer` is set before the pointer moves, or the watcher takes Soil's own move for the user's.
 - On macOS, `enigo` types "a" for a character the keyboard layout doesn't have. `real/macos.rs` looks keys up itself.
+- On macOS, two running copies of one program that have both taken pictures block each other for 30 seconds per picture.
+  So a Soil that serves never takes one itself: `soil picture` does, one at a time, and ends. See `real/macos.rs`.
 - The live test (`SOIL_LIVE=1`) takes over the computer. Don't run it while someone is using it.

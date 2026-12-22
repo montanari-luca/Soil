@@ -263,6 +263,18 @@ async fn check(seen: &Receiver<Seen>) {
     std::thread::sleep(Duration::from_millis(800));
     let soil = Soil::start().await;
 
+    println!("two Soils take pictures in turn");
+    let other = Soil::start().await;
+    for one in [&other, &soil, &other, &soil] {
+        let started = Instant::now();
+        assert!(one.call("screenshot", json!({})).await.image.is_some());
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "one blocks the other"
+        );
+    }
+    drop(other);
+
     println!("a click lands on what the image shows");
     let shot = soil.call("screenshot", json!({})).await;
     let shot = shot.image.expect("an image");

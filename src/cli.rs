@@ -29,6 +29,10 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Soil starts itself with this for every picture on macOS.
+    #[cfg(target_os = "macos")]
+    #[command(hide = true)]
+    Picture { display: u32 },
 }
 
 #[derive(Debug, Clone, Args)]

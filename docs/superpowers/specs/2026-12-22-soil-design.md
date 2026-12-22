@@ -235,6 +235,10 @@ Wayland can't be tested here. It stays marked experimental until someone confirm
 
 ## Risks
 
+- **Several Soils on macOS** *(found and solved during the build)*. When two running copies of one program have taken
+  pictures, macOS 27.3 makes each further one wait 30 seconds, with the old and the new capture API alike. Two Soils are
+  normal, one for each session of an app. So every picture is taken by a short-lived `soil picture` process, one at a
+  time across all Soils, and comes back through a pipe. It costs about 70 ms per picture and nothing touches the disk.
 - **Screen capture on macOS.** `xcap` uses `CGWindowListCreateImage`, which Apple has deprecated. It works on macOS
   27.3 (checked 2026-12-22: a full 2940 x 1912 frame in 107 ms). If Apple removes it, `desktop/real/macos` switches to
   ScreenCaptureKit without changes elsewhere.

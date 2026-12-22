@@ -2,12 +2,15 @@
 
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::ptr::NonNull;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use enigo::{Enigo, Keyboard};
+use image::RgbaImage;
 use objc2_app_kit::{NSApplicationActivationOptions, NSEvent, NSRunningApplication, NSWorkspace};
 use objc2_application_services::{
     AXError, AXIsProcessTrusted, AXIsProcessTrustedWithOptions, AXUIElement, AXValue, AXValueType,
@@ -45,6 +48,92 @@ pub struct Os {
 
 pub fn captures_freely() -> bool {
     true
+}
+
+/// How long a picture may take, with the pictures of other Soils before it.
+const PICTURE: Duration = Duration::from_secs(6);
+
+/// A picture of a display, taken by a Soil that ends right after it.
+///
+/// macOS (27.3) blocks both when two running copies of one program have taken pictures: each further one takes 30
+/// seconds, until one of the two ends. Two Soils are normal, one for each session of an app. So none of them may be the
+/// one that takes pictures.
+pub fn picture(display: u32) -> Res<RgbaImage> {
+    let failed = |why: &dyn std::fmt::Display| format!("can't take a screenshot: {why}");
+    let program = std::env::current_exe().map_err(|e| failed(&e))?;
+    let mut child = Command::new(program)
+        .args(["picture", &display.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| failed(&e))?;
+    let (send, received) = mpsc::channel();
+    let (out, err) = (child.stdout.take(), child.stderr.take());
+    std::thread::spawn(move || {
+        let mut data = Vec::new();
+        let mut complaint = String::new();
+        let read = out.map(|mut o| o.read_to_end(&mut data));
+        let _ = err.map(|mut e| e.read_to_string(&mut complaint));
+        let _ = send.send((read.is_some_and(|r| r.is_ok()), data, complaint));
+    });
+    let answer = received.recv_timeout(PICTURE);
+    if answer.is_err() {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+    match answer {
+        Ok((true, data, complaint)) => unpack(data).ok_or_else(|| failed(&complaint.trim())),
+        Ok(_) => Err(failed(&"it was cut off")),
+        Err(_) => Err(failed(
+            &"macOS didn't deliver it in time. Try again in a moment",
+        )),
+    }
+}
+
+/// The other side of [`picture`]: takes it, writes it to stdout and gives the exit code.
+pub fn send_picture(display: u32) -> i32 {
+    let send = || -> Res<()> {
+        // Held until this process has ended, so no two of them are ever connected to macOS at once.
+        let line = lock_file().and_then(|path| {
+            let path = path.with_file_name("picture.lock");
+            open_lock(&path).map_err(|e| format!("{}: {e}", path.display()))
+        })?;
+        line.lock().map_err(|e| e.to_string())?;
+        std::mem::forget(line);
+        let monitor = xcap::Monitor::all()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|m| m.id().is_ok_and(|id| id == display))
+            .ok_or("that display was disconnected")?;
+        let image = monitor.capture_image().map_err(|e| e.to_string())?;
+        let mut out = std::io::stdout().lock();
+        out.write_all(&image.width().to_le_bytes())
+            .and_then(|()| out.write_all(&image.height().to_le_bytes()))
+            .and_then(|()| out.write_all(image.as_raw()))
+            .and_then(|()| out.flush())
+            .map_err(|e| e.to_string())
+    };
+    match send() {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+fn unpack(mut data: Vec<u8>) -> Option<RgbaImage> {
+    let number = |from: usize| {
+        Some(u32::from_le_bytes(
+            data.get(from..from + 4)?.try_into().ok()?,
+        ))
+    };
+    let (width, height) = (number(0)?, number(4)?);
+    data.drain(..8);
+    // `from_raw` accepts more than enough.
+    let size = u64::from(width) * u64::from(height) * 4;
+    (data.len() as u64 == size).then(|| RgbaImage::from_raw(width, height, data))?
 }
 
 pub fn pointer() -> Option<Point> {
@@ -702,5 +791,22 @@ impl Dialog for NativeDialog {
                 };
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_survives_the_pipe_and_a_cut_one_does_not() {
+        let mut data = [2u32.to_le_bytes(), 1u32.to_le_bytes()].concat();
+        data.extend([1, 2, 3, 255, 4, 5, 6, 255]);
+        let image = unpack(data.clone()).unwrap();
+        assert_eq!(image.dimensions(), (2, 1));
+        assert_eq!(image.get_pixel(1, 0).0, [4, 5, 6, 255]);
+        data.pop();
+        assert!(unpack(data).is_none());
+        assert!(unpack(Vec::new()).is_none());
     }
 }

@@ -1,7 +1,7 @@
 //! The actual computer: `xcap` for pictures, `enigo` for input, `arboard` for the clipboard, and one module per
 //! system for the rest.
 //!
-//! Everything runs on the main thread, because macOS allows some of these calls nowhere else. [`run`] keeps that
+//! Nearly everything runs on the main thread, because macOS allows some of these calls nowhere else. [`run`] keeps that
 //! thread busy with jobs while the rest of Soil works on other threads.
 
 #[cfg_attr(target_os = "macos", path = "macos.rs")]
@@ -12,7 +12,7 @@ mod os;
 mod wayland;
 
 use std::fs::File;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel, sync_channel};
 use std::time::Duration;
@@ -23,6 +23,8 @@ use enigo::{Axis, Direction as Press, Enigo, Keyboard, Mouse, Settings};
 
 pub use os::NativeDialog;
 use os::Os;
+#[cfg(target_os = "macos")]
+pub use os::send_picture;
 
 use super::*;
 
@@ -146,6 +148,10 @@ fn monitors() -> Res<Vec<(xcap::Monitor, Display)>> {
             .then(a.area.y.total_cmp(&b.area.y))
     });
     Ok(all)
+}
+
+fn unseen(e: xcap::XCapError) -> String {
+    format!("can't take a screenshot: {e}")
 }
 
 fn failed(what: &'static str) -> impl Fn(enigo::InputError) -> String {
@@ -355,17 +361,20 @@ fn lock_file() -> Res<PathBuf> {
         .ok_or_else(|| "can't tell where the user's cache folder is".into())
 }
 
-fn take_lock(path: PathBuf) -> Res<Claim> {
-    let problem = |e: std::io::Error| format!("can't use Soil's lock file {}: {e}", path.display());
+fn open_lock(path: &Path) -> std::io::Result<File> {
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(problem)?;
+        std::fs::create_dir_all(dir)?;
     }
-    let file = File::options()
+    File::options()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(&path)
-        .map_err(problem)?;
+        .open(path)
+}
+
+fn take_lock(path: PathBuf) -> Res<Claim> {
+    let problem = |e: std::io::Error| format!("can't use Soil's lock file {}: {e}", path.display());
+    let file = open_lock(&path).map_err(problem)?;
     match file.try_lock() {
         Ok(()) => Ok(Box::new(file)),
         Err(std::fs::TryLockError::WouldBlock) => Err(
@@ -393,23 +402,33 @@ impl Desktop for Real {
     }
 
     fn capture(&self, display: usize) -> Res<Frame> {
-        self.try_on_main(move |_| {
+        let pick = move || {
             let mut all = monitors()?;
             if display >= all.len() {
-                return Err("that display was disconnected: take a new screenshot".into());
+                return Err("that display was disconnected: take a new screenshot".to_string());
             }
-            let (monitor, d) = all.swap_remove(display);
-            let image = monitor
-                .capture_image()
-                .map_err(|e| format!("can't take a screenshot: {e}"))?;
-            if image.width() == 0 || image.height() == 0 {
-                return Err("the screenshot came out empty".into());
-            }
-            Ok(Frame {
-                display,
-                area: d.area,
-                image,
-            })
+            Ok(all.swap_remove(display))
+        };
+        #[cfg(target_os = "macos")]
+        let (image, area) = {
+            let (id, area) = self.try_on_main(move |_| {
+                let (monitor, d) = pick()?;
+                Ok((monitor.id().map_err(unseen)?, d.area))
+            })?;
+            (os::picture(id)?, area)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let (image, area) = self.try_on_main(move |_| {
+            let (monitor, d) = pick()?;
+            Ok((monitor.capture_image().map_err(unseen)?, d.area))
+        })?;
+        if image.width() == 0 || image.height() == 0 {
+            return Err("the screenshot came out empty".into());
+        }
+        Ok(Frame {
+            display,
+            area,
+            image,
         })
     }
 

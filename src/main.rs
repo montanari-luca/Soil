@@ -25,12 +25,18 @@ use crate::desktop::real::{self, NativeDialog};
 
 fn main() {
     let cli = Cli::parse();
+    #[cfg(target_os = "macos")]
+    if let Some(Command::Picture { display }) = cli.command {
+        std::process::exit(real::send_picture(display));
+    }
     let code = real::run(move |desktop| match cli.command {
         Some(Command::Doctor { json }) => {
             let report = doctor::examine(&*desktop);
             println!("{}", if json { report.json } else { report.text });
             i32::from(!report.ok)
         }
+        #[cfg(target_os = "macos")]
+        Some(Command::Picture { .. }) => unreachable!("handled above"),
         None => match serve(desktop, &cli.options) {
             Ok(()) => 0,
             Err(e) => {
