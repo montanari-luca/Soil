@@ -144,9 +144,17 @@ fn pressed(label: &str) -> String {
     format!("it presses \"{}\"", clip(label, 60))
 }
 
-/// At most `max` characters of `text`, on one line.
+/// At most `max` characters of `text`, on one line, without characters that hide or reorder others.
 pub fn clip(text: &str, max: usize) -> String {
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let hidden = |c: &char| {
+        c.is_control()
+            || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+    };
+    let line = text
+        .split_whitespace()
+        .map(|word| word.chars().filter(|c| !hidden(c)).collect::<String>())
+        .collect::<Vec<_>>()
+        .join(" ");
     if line.chars().count() <= max {
         return line;
     }
@@ -806,5 +814,6 @@ mod tests {
     fn clips_long_text() {
         assert_eq!(clip("a  b\nc", 10), "a b c");
         assert_eq!(clip("abcdefgh", 5), "abcd…");
+        assert_eq!(clip("a\u{202E}b\u{200B}c", 10), "abc");
     }
 }
