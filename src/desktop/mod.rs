@@ -2,12 +2,15 @@
 
 #[cfg(test)]
 pub mod fake;
+pub mod real;
+
+use std::time::Duration;
 
 use serde::Serialize;
 
 use crate::frame::Frame;
 use crate::geometry::{Point, Rect};
-use crate::keys::Key;
+use crate::keys::{Key, Modifier};
 use crate::policy::{App, Element};
 
 /// Errors are written for the agent (and the user reading along): what failed and what to do next.
@@ -98,6 +101,10 @@ pub trait Desktop: Send + Sync {
 
     /// Where the pointer is, or `None` where the OS doesn't tell.
     fn pointer(&self) -> Option<Point>;
+    /// Two clicks closer together than this are a double click.
+    fn double_click_time(&self) -> Duration {
+        Duration::ZERO
+    }
     fn move_pointer(&self, to: Point) -> Res<()>;
     fn button(&self, button: Button, down: bool) -> Res<()>;
     fn scroll(&self, direction: Direction, amount: u32) -> Res<()>;

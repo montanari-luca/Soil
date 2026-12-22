@@ -62,7 +62,7 @@ pub struct View {
 
 impl View {
     /// The screen position of an image pixel (its center).
-    pub fn to_screen(&self, x: f64, y: f64) -> Result<Point, String> {
+    pub fn to_screen(self, x: f64, y: f64) -> Result<Point, String> {
         let inside = x >= 0.0 && y >= 0.0 && x < self.width as f64 && y < self.height as f64;
         if !inside {
             return Err(format!(
@@ -82,7 +82,7 @@ impl View {
     }
 
     /// The screen area of a region of the image, given as `[x, y, width, height]`.
-    pub fn region(&self, region: [f64; 4]) -> Result<Rect, String> {
+    pub fn region(self, region: [f64; 4]) -> Result<Rect, String> {
         let [x, y, width, height] = region;
         if x < 0.0
             || y < 0.0
@@ -108,7 +108,7 @@ impl View {
     }
 
     /// A screen area in image pixels, or `None` when the image doesn't show it.
-    pub fn to_image(&self, area: &Rect) -> Option<[i64; 4]> {
+    pub fn to_image(self, area: &Rect) -> Option<[i64; 4]> {
         let seen = self.area.intersect(area)?;
         let scale_x = self.width as f64 / self.area.width;
         let scale_y = self.height as f64 / self.area.height;

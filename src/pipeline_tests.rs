@@ -181,6 +181,18 @@ fn other_displays_have_their_own_positions() {
 }
 
 #[test]
+fn windows_and_the_pointer_are_placed_in_the_last_image() {
+    let desktop = Fake::new();
+    let soil = soil(&desktop, Mode::Auto);
+    assert!(soil.list_windows().text.starts_with("Notes | \"Notes window\" | focused"));
+    soil.screenshot(None, None);
+    assert!(soil.list_windows().text.contains("800 x 600 at 100, 100 in the last image"));
+    assert!(soil.screen_info().text.replace([' ', '\n'], "").contains("\"pointer_in_last_image\":[500,400]"));
+    soil.screenshot(Some(2), None);
+    assert!(soil.list_windows().text.contains("not in the last image"));
+}
+
+#[test]
 fn text_is_typed_in_pieces_with_keys_for_line_breaks() {
     let desktop = Fake::new();
     let soil = soil(&desktop, Mode::Autopilot);
@@ -304,7 +316,7 @@ fn manual_asks_every_time_and_auto_only_for_risks() {
 fn a_no_does_nothing() {
     for answer in [
         Answer::Deny,
-        Answer::NoAnswer,
+        Answer::Silence,
         Answer::Unavailable("no dialog".into()),
     ] {
         let desktop = Fake::new();
@@ -442,6 +454,76 @@ fn a_target_that_changed_during_the_question_is_left_alone() {
     );
     assert!(reply.image.is_some() && !reply.failed);
     assert!(desktop.inputs().is_empty());
+}
+
+#[test]
+fn a_menu_that_closed_during_the_question_needs_no_second_yes() {
+    let desktop = Fake::new();
+    let item = Element {
+        role: Role::Control,
+        label: "Move to Bin".into(),
+        secure: false,
+    };
+    desktop.with(|s| s.under_pointer.element = Some(item.clone()));
+    let soil = soil(&desktop, Mode::Manual);
+    soil.screenshot(None, None);
+    let page = desktop.clone();
+    let yes = Says::after(Answer::Allow, move || {
+        page.with(|s| s.under_pointer.element = None);
+    });
+    let reply = run(&soil, &click(300.0, 200.0), &yes);
+    assert!(reply.text.contains("open it again"), "{}", reply.text);
+    assert!(desktop.inputs().is_empty());
+    // Opening the menu again is another action, with its own question.
+    desktop.with(|s| s.under_pointer.element = Some(Element { label: "File".into(), ..item.clone() }));
+    let still = Says::new(Answer::Allow);
+    assert!(run(&soil, &click(10.0, 10.0), &still).text.starts_with("Done"));
+    assert_eq!(still.count(), 1);
+    // The item itself runs on the first yes, once.
+    desktop.with(|s| s.under_pointer.element = Some(item));
+    assert!(run(&soil, &click(300.0, 200.0), &still).text.starts_with("Done"));
+    assert_eq!(still.count(), 1);
+    run(&soil, &click(300.0, 200.0), &still);
+    assert_eq!(still.count(), 2);
+}
+
+#[test]
+fn an_unused_yes_is_not_good_for_anything_else() {
+    let desktop = Fake::new();
+    let button = |label: &str| {
+        Some(Element {
+            role: Role::Control,
+            label: label.into(),
+            secure: false,
+        })
+    };
+    desktop.with(|s| s.under_pointer.element = button("Archive"));
+    let soil = soil(&desktop, Mode::Manual);
+    soil.screenshot(None, None);
+    let page = desktop.clone();
+    let yes = Says::after(Answer::Allow, move || page.with(|s| s.under_pointer.element = button("Delete")));
+    run(&soil, &click(300.0, 200.0), &yes);
+    let no = Says::new(Answer::Deny);
+    assert!(run(&soil, &click(300.0, 200.0), &no).failed);
+    assert!(run(&soil, &typed("Archive"), &no).failed);
+    assert_eq!(no.count(), 2);
+    assert!(desktop.inputs().is_empty());
+}
+
+#[test]
+fn a_target_nobody_could_name_needs_a_new_yes() {
+    let desktop = Fake::new();
+    let soil = soil(&desktop, Mode::Manual);
+    soil.screenshot(None, None);
+    let page = desktop.clone();
+    let yes = Says::after(Answer::Allow, move || {
+        page.with(|s| s.under_pointer = target("Other", "other", 5));
+    });
+    assert!(run(&soil, &click(300.0, 200.0), &yes).text.starts_with("Nothing was done"));
+    desktop.with(|s| s.under_pointer = target("Notes", "com.apple.Notes", 1));
+    let no = Says::new(Answer::Deny);
+    run(&soil, &click(300.0, 200.0), &no);
+    assert_eq!(no.count(), 1);
 }
 
 // ---------------------------------------------------------------------------------------------------------

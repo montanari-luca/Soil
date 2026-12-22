@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::ask::{Answer, Asker, Question};
-use crate::desktop::{Button, Claim, Desktop, Direction, Installed, Target};
+use crate::desktop::{Button, Claim, Desktop, Direction, Installed, Target, Window};
 use crate::frame::{Change, Encoded, Frame, ImageFormat};
 use crate::geometry::{Point, Rect, View};
 use crate::keys::{Chord, Key, Modifier};
@@ -39,6 +39,8 @@ const SETTLE_AT_MOST: Duration = Duration::from_secs(2);
 const IDLE: Duration = Duration::from_secs(60);
 /// How long an answer that comes with a second call may take.
 const OPEN_FOR: Duration = Duration::from_secs(5 * 60);
+/// How long a yes stays good for an action that couldn't run.
+const YES_LASTS: Duration = Duration::from_secs(2 * 60);
 const TICK: Duration = Duration::from_millis(100);
 /// The most clipboard text sent back.
 const MAX_CLIPBOARD: usize = 15_000;
@@ -188,7 +190,22 @@ impl Work {
 struct Pending {
     call: String,
     work: Work,
+    before: Before,
+    question: Question,
+    expires: Instant,
+}
+
+/// The screen as it was when the user was asked.
+struct Before {
     target: Target,
+    /// The window with the keyboard focus.
+    front: Option<Window>,
+}
+
+/// Menus close when the question takes the focus, so their items could never be clicked. The yes stays good for the
+/// same thing once, for a short time.
+struct UnusedYes {
+    question: Question,
     expires: Instant,
 }
 
@@ -205,6 +222,9 @@ struct State {
     /// What Soil put on the clipboard, as a hash.
     clipboard: Option<u64>,
     pending: HashMap<String, Pending>,
+    /// A yes whose action never ran, because the screen changed while the user answered.
+    unused_yes: Option<UnusedYes>,
+    last_click: Option<Instant>,
     asked_permissions: bool,
     watching: bool,
     #[cfg(test)]
@@ -337,10 +357,13 @@ impl Soil {
             .map(|(i, d)| json!({"number": i + 1, "name": d.name, "area": d.area, "scale": d.scale, "main": d.main}))
             .collect();
         let focused = self.desktop().focused();
+        let view = self.state().view;
+        let pointer = self.desktop().pointer();
         let info = json!({
             "mode": self.0.settings.mode.name(),
             "displays": displays,
-            "pointer": self.desktop().pointer(),
+            "pointer_in_last_image": pointer.and_then(|p| view?.to_image(&Rect::new(p.x, p.y, 1.0, 1.0)))
+                .map(|[x, y, ..]| [x, y]),
             "focused": {
                 "app": focused.app.map(|a| a.name),
                 "window": focused.window.map(|w| clip(&w.title, 120)),
@@ -366,18 +389,22 @@ impl Soil {
             if windows.is_empty() {
                 return Ok("No windows are open.".into());
             }
+            let view = self.state().view;
             Ok(windows
                 .iter()
                 .take(60)
                 .map(|w| {
+                    let place = match view.map(|v| v.to_image(&w.area)) {
+                        Some(Some([x, y, width, height])) => {
+                            format!(" | {width} x {height} at {x}, {y} in the last image")
+                        }
+                        Some(None) => " | not in the last image".into(),
+                        None => String::new(),
+                    };
                     format!(
-                        "{} | \"{}\" | {} x {} at {}, {}{}",
+                        "{} | \"{}\"{place}{}",
                         clip(&w.app.name, 60),
                         clip(&w.title, 120),
-                        w.area.width,
-                        w.area.height,
-                        w.area.x,
-                        w.area.y,
                         if w.focused { " | focused" } else { "" }
                     )
                 })
@@ -488,7 +515,7 @@ impl Soil {
                     return Err(DENIED.into());
                 }
                 self.claim()?;
-                self.after_answer(&pending.work, &pending.target)?;
+                self.after_answer(&pending.work, &pending.before, &pending.question)?;
                 pending.work
             }
             None => {
@@ -497,12 +524,17 @@ impl Soil {
                 let work = self.look_up(&call.action)?;
                 self.wait_for_user(deadline, cancel)?;
                 let target = self.target(&work);
-                if let Some(question) = self.question(call, &work, &target) {
+                let question = self
+                    .question(call, &work, &target)
+                    .filter(|q| !self.already_allowed(q));
+                if let Some(question) = question {
+                    let front = self.desktop().focused().window;
+                    let before = Before { target, front };
                     let left = deadline.saturating_duration_since(Instant::now() + RESERVE);
                     match asker.ask(&question, self.0.settings.ask_timeout.min(left), cancel) {
-                        Answer::Allow => self.after_answer(&work, &target)?,
+                        Answer::Allow => self.after_answer(&work, &before, &question)?,
                         Answer::Deny => return Err(DENIED.into()),
-                        Answer::NoAnswer => {
+                        Answer::Silence => {
                             return Err("The user didn't answer in time, so nothing was done. Ask them before trying \
                                         again."
                                 .into());
@@ -516,18 +548,18 @@ impl Soil {
                             {
                                 self.state().between_calls += 1;
                             }
-                            self.state().pending.insert(
-                                handle.clone(),
-                                Pending {
-                                    call: key.into(),
-                                    work,
-                                    target,
-                                    expires: Instant::now() + OPEN_FOR,
-                                },
-                            );
+                            let text = question.text();
+                            let pending = Pending {
+                                call: key.into(),
+                                work,
+                                before,
+                                question,
+                                expires: Instant::now() + OPEN_FOR,
+                            };
+                            self.state().pending.insert(handle.clone(), pending);
                             return Ok(Outcome::Waiting {
                                 handle,
-                                question: question.text(),
+                                question: text,
                             });
                         }
                     }
@@ -814,36 +846,93 @@ impl Soil {
             .is_ok_and(|now| hash(&now) == ours)
     }
 
-    /// Answering moved the user's pointer and may have brought the host's window forward. Put the target back and
-    /// make sure it is still what the user said yes to.
-    fn after_answer(&self, work: &Work, before: &Target) -> Result<(), End> {
+    /// Whether the user already said yes to exactly this, and it never ran.
+    fn already_allowed(&self, question: &Question) -> bool {
+        let Some(yes) = self.state().unused_yes.take() else {
+            return false;
+        };
+        let same = yes.question.same_deed(question);
+        if !same && yes.expires > Instant::now() {
+            // Keep it for the click after the one that opens the menu again.
+            self.state().unused_yes = Some(yes);
+            return false;
+        }
+        same && yes.expires > Instant::now()
+    }
+
+    /// Answering moved the user's pointer and may have brought the host's window forward. Put things back and make
+    /// sure the target is still what the user said yes to.
+    fn after_answer(&self, work: &Work, before: &Before, question: &Question) -> Result<(), End> {
         self.state().pointer = self.desktop().pointer();
         if work.point().is_none() && !work.is_keyboard() {
             return Ok(());
         }
-        if let Some(window) = &before.window {
-            let focused = self.desktop().focused().window.map(|w| w.id);
-            if focused != Some(window.id) {
-                self.desktop().bring_to_front(window)?;
-                sleep(Duration::from_millis(250));
+        let bring = |window: &Window| -> Result<(), String> {
+            self.desktop().bring_to_front(window)?;
+            sleep(Duration::from_millis(250));
+            Ok(())
+        };
+        if let Some(front) = &before.front
+            && self.desktop().focused().window.map(|w| w.id) != Some(front.id)
+        {
+            bring(front)?;
+        }
+        let target = &before.target;
+        let same = |now: &Target| {
+            let id = |t: &Target| t.window.as_ref().map(|w| w.id);
+            let same_element = match (&target.element, &now.element) {
+                (Some(b), Some(n)) => b.role == n.role && b.label == n.label && b.secure == n.secure,
+                (None, _) => true,
+                (Some(_), None) => false,
+            };
+            id(now) == id(target) && now.app == target.app && same_element
+        };
+        if same(&self.target(work)) {
+            return Ok(());
+        }
+        // A click may be meant for a window behind the front one, and the host's window may cover it now.
+        if let Some(window) = &target.window
+            && work.point().is_some()
+        {
+            // If it is gone, the check below says so.
+            let _ = bring(window);
+            if same(&self.target(work)) {
+                return Ok(());
             }
         }
-        let now = self.target(work);
-        let same_window = now.window.as_ref().map(|w| w.id) == before.window.as_ref().map(|w| w.id);
-        let same_element = match (&before.element, &now.element) {
-            (Some(b), Some(n)) => b.role == n.role && b.label == n.label && b.secure == n.secure,
-            (None, _) => true,
-            (Some(_), None) => false,
-        };
-        if same_window && now.app == before.app && same_element {
-            Ok(())
+        let known = target.element.as_ref().is_some_and(|e| !e.label.trim().is_empty());
+        let again = if known {
+            self.state().unused_yes = Some(UnusedYes {
+                question: question.clone(),
+                expires: Instant::now() + YES_LASTS,
+            });
+            " Menus close while the user answers: open it again and repeat the action, and it runs without another \
+             question."
         } else {
-            Err(End::LookAgain(
-                "the user said yes, but the screen changed before the action could run. Check this new image, then \
-                 decide."
-                    .into(),
-            ))
+            ""
+        };
+        Err(End::LookAgain(format!(
+            "the user said yes, but the screen changed before the action could run.{again} Check this new image, then \
+             decide."
+        )))
+    }
+
+    /// Send the pointer somewhere and wait until it is there: a click lands wherever the pointer really is.
+    fn arrive(&self, to: Point) -> Result<(), End> {
+        self.move_to(to)?;
+        let started = Instant::now();
+        while self.user_moved() {
+            if started.elapsed() > Duration::from_millis(500) {
+                return Err(End::LookAgain(
+                    "the pointer didn't go where it was sent, so the user may be moving it. Check this new image, \
+                     then decide."
+                        .into(),
+                ));
+            }
+            sleep(Duration::from_millis(5));
         }
+        sleep(Duration::from_millis(30));
+        Ok(())
     }
 
     fn move_to(&self, to: Point) -> Result<(), String> {
@@ -873,8 +962,13 @@ impl Soil {
                 count,
                 modifiers,
             } => {
-                self.move_to(*at)?;
-                short();
+                // Two single clicks in a row must not count as a double click.
+                let last = self.state().last_click;
+                if let Some(last) = last {
+                    let apart = desktop.double_click_time() + Duration::from_millis(50);
+                    sleep(apart.saturating_sub(last.elapsed()));
+                }
+                self.arrive(*at)?;
                 for m in modifiers {
                     desktop.key(Key::Modifier(*m), true)?;
                 }
@@ -882,14 +976,14 @@ impl Soil {
                     desktop.button(*button, true)?;
                     desktop.button(*button, false)?;
                 }
+                self.state().last_click = Some(Instant::now());
                 for m in modifiers.iter().rev() {
                     desktop.key(Key::Modifier(*m), false)?;
                 }
             }
-            Work::Move { at } => self.move_to(*at)?,
+            Work::Move { at } => self.arrive(*at)?,
             Work::Drag { from, to, button } => {
-                self.move_to(*from)?;
-                short();
+                self.arrive(*from)?;
                 desktop.button(*button, true)?;
                 short();
                 let steps = (from.distance(*to) / 25.0).clamp(8.0, 60.0) as u32;
@@ -921,8 +1015,7 @@ impl Soil {
                 direction,
                 amount,
             } => {
-                self.move_to(*at)?;
-                short();
+                self.arrive(*at)?;
                 desktop.scroll(*direction, *amount)?;
             }
             Work::Type { text } => return self.type_text(text, deadline, cancel),
@@ -1002,6 +1095,8 @@ impl Soil {
                 }
                 text => desktop.text(text)?,
             }
+            // Some apps lose input that comes faster than they read it.
+            sleep(Duration::from_millis(8));
             typed += piece.chars().count();
         }
         Ok(format!("Done: typed {total} characters. "))

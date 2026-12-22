@@ -22,7 +22,7 @@ pub enum AskWay {
 pub enum Answer {
     Allow,
     Deny,
-    NoAnswer,
+    Silence,
     /// There is no way to ask, and why.
     Unavailable(String),
     /// The host asks between two calls (MCP 2026-07-28): the action waits for the second one.
@@ -80,6 +80,15 @@ pub struct Question {
 }
 
 impl Question {
+    /// Whether both ask for the same action on the same control. The agent's own words don't count.
+    pub fn same_deed(&self, other: &Question) -> bool {
+        self.action == other.action
+            && self.app == other.app
+            && self.window == other.window
+            && self.control == other.control
+            && self.content == other.content
+    }
+
     pub fn text(&self) -> String {
         let mut lines = vec![
             "An agent wants to control this computer. Allow this action?".to_string(),

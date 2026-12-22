@@ -61,7 +61,7 @@ impl Asker for ByHost {
                 ..
             })) => Answer::Allow,
             Some(Ok(_)) | None => Answer::Deny,
-            Some(Err(ServiceError::Timeout { .. })) => Answer::NoAnswer,
+            Some(Err(ServiceError::Timeout { .. })) => Answer::Silence,
             Some(Err(e)) => Answer::Unavailable(format!("the host app couldn't ask: {e}")),
         }
     }
