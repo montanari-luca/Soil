@@ -549,21 +549,18 @@ pub fn open(app: &Installed) -> Res<()> {
     Ok(())
 }
 
+/// `kdialog` turns `\n` into a new line and may read tags as markup. Either would let the agent's words pass for Soil's.
+fn for_kdialog(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('<', "‹")
+        .replace('>', "›")
+}
+
 /// A dialog from `zenity` or `kdialog`, with Deny as the default button.
 pub struct NativeDialog;
 
 impl Dialog for NativeDialog {
     fn show(&self, text: &str, patience: Duration, cancel: &CancellationToken) -> Answer {
-        // Neither program may read the agent's words as markup.
-        let plain: String = text
-            .chars()
-            .map(|c| match c {
-                '<' => '‹',
-                '>' => '›',
-                '&' => '＆',
-                c => c,
-            })
-            .collect();
         let zenity = || {
             let mut c = Command::new("zenity");
             c.args([
@@ -574,7 +571,7 @@ impl Dialog for NativeDialog {
                 "--width=520",
             ])
             .args(["--ok-label=Allow", "--cancel-label=Deny"])
-            .arg(format!("--text={plain}"));
+            .arg(format!("--text={text}"));
             // The exit codes that mean yes, and no.
             (c, 0, [1, 5])
         };
@@ -590,7 +587,7 @@ impl Dialog for NativeDialog {
                 "Allow",
             ])
             .arg("--warningyesnocancel")
-            .arg(&plain);
+            .arg(for_kdialog(text));
             (c, 1, [0, 2])
         };
         let on_kde = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.contains("KDE"));
@@ -643,6 +640,15 @@ impl Dialog for NativeDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_agent_cannot_add_lines_to_a_question() {
+        let text = "The agent says: \"Save\\nAction: wait <b>&\"";
+        assert_eq!(
+            for_kdialog(text),
+            "The agent says: \"Save\\\\nAction: wait ‹b›&\""
+        );
+    }
 
     #[test]
     fn reads_menu_entries() {

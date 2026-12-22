@@ -5,7 +5,9 @@ Soil lets a program control a computer. Please read what it protects against and
 ## What Soil promises
 
 - The permission mode is set when Soil starts. Nothing the agent sends can change it.
-- In `manual`, each action runs only after its own yes. One yes never runs two actions.
+- In `manual`, each action runs only after its own yes. One yes never runs two actions. If the screen changed while you
+  answered, for example because a menu closed, nothing runs, and your yes stays good for 2 minutes for that same action
+  on that same control.
 - No answer, a closed dialog, a lost connection or an error is a no.
 - While a question is open, no action runs, so the agent can't answer it.
 - A question shows the app, window, control and text as Soil read them, before the agent's own words.

@@ -80,8 +80,10 @@ Each action goes through these steps, one call at a time:
 5. **Ask**, if needed. Answering may have moved the pointer and brought the host's window forward. So after a yes, Soil
    takes the pointer's position as the new starting point and brings the target window back to the front. Then it checks
    that the window and the element at the target are still the ones it asked about. If not, it doesn't act and returns
-   a new screenshot.
-6. **Act.**
+   a new screenshot. *Added during the build:* a menu closes as soon as the question takes the focus, so its items could
+   never be clicked in `manual`. In that case the unused yes stays good for 2 minutes, once, for the same action on the
+   same labelled control in the same window with the same text. One yes still never runs two actions.
+6. **Act.** *Added during the build:* `open_app` waits up to 6 seconds until the app or its new window is in front.
 7. **Settle.** Capture until two frames in a row match, for at least 150 ms and at most 2 seconds.
 8. **Reply** with the text and the screenshot.
 
@@ -136,7 +138,8 @@ In this order:
 
 `--ask host|dialog` limits it to one way. The question shows Soil's own facts first (action, app, window, element, the
 text to be typed), then the agent's intent, marked as the agent's words. Text for a password field is never shown.
-There are two answers, Allow and Deny. No answer within 45 seconds (`--ask-timeout`) counts as Deny.
+Each fact is one line, and nothing in the agent's words can start a new one, whatever the dialog program makes of
+backslashes or tags. There are two answers, Allow and Deny. No answer within 45 seconds (`--ask-timeout`) counts as Deny.
 
 While a question is open, no other action runs, so the agent can't click Allow itself.
 

@@ -37,7 +37,7 @@ pub struct App {
 pub enum Role {
     #[cfg_attr(
         target_os = "linux",
-        expect(dead_code, reason = "Linux doesn't tell yet")
+        allow(dead_code, reason = "Linux doesn't tell yet")
     )]
     /// Something that acts when pressed: a button, link, menu item, checkbox.
     Control,
