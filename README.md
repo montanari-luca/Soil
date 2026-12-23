@@ -24,7 +24,7 @@ The builds aren't signed yet, so macOS blocks a downloaded one, and Windows may 
 `SHA256SUMS` on the release page, then let it run on macOS with `xattr -d com.apple.quarantine soil`.
 
 On Linux, install the packages in [`scripts/linux-packages.txt`](scripts/linux-packages.txt) first, and `zenity` or
-`kdialog` for Soil's questions.
+`kdialog` for Soil's questions. The downloads need Ubuntu 24.04, Debian 13 or newer.
 
 Then check that Soil can see and control your computer:
 
