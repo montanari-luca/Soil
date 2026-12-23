@@ -79,8 +79,11 @@ fn main() {
         println!("live: skipped. It takes over the mouse and keyboard; set SOIL_LIVE=1 to run it.");
         return;
     }
-    let events = EventLoop::new().expect("an event loop");
     let (send, seen) = channel();
+    let mut events = EventLoop::builder();
+    #[cfg(windows)]
+    join_halves(&mut events, send.clone());
+    let events = events.build().expect("an event loop");
     std::thread::spawn(move || {
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             tokio::runtime::Runtime::new()
@@ -98,6 +101,36 @@ fn main() {
         dots: Vec::new(),
     };
     events.run_app(&mut target).expect("the test window runs");
+}
+
+/// Windows delivers a character like an emoji in two halves, a message each. winit drops both, so they are put
+/// together here, from the messages every app gets.
+#[cfg(windows)]
+fn join_halves(events: &mut winit::event_loop::EventLoopBuilder<()>, send: Sender<Seen>) {
+    use windows::Win32::UI::WindowsAndMessaging::{MSG, WM_CHAR};
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+
+    let mut first = None;
+    events.with_msg_hook(move |message| {
+        // SAFETY: winit passes the message it is about to deliver.
+        let message = unsafe { &*message.cast::<MSG>() };
+        if message.message == WM_CHAR {
+            let unit = message.wParam.0 as u16;
+            match first.take() {
+                _ if (0xD800..0xDC00).contains(&unit) => first = Some(unit),
+                Some(half) => {
+                    let text = String::from_utf16_lossy(&[half, unit]);
+                    let _ = send.send(Seen::Key {
+                        key: Key::Character(text.as_str().into()),
+                        text,
+                        modifiers: ModifiersState::empty(),
+                    });
+                }
+                None => {}
+            }
+        }
+        false
+    });
 }
 
 // ---------------------------------------------------------------------------------------------------------
