@@ -20,6 +20,9 @@ newer:
 cargo install --git https://github.com/montanari-luca/Soil
 ```
 
+The builds aren't signed yet, so macOS blocks a downloaded one, and Windows may warn about it. Compare it with
+`SHA256SUMS` on the release page, then let it run on macOS with `xattr -d com.apple.quarantine soil`.
+
 On Linux, install the packages in [`scripts/linux-packages.txt`](scripts/linux-packages.txt) first, and `zenity` or
 `kdialog` for Soil's questions.
 
