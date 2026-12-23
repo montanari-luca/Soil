@@ -362,6 +362,7 @@ fn the_question_shows_the_target_but_never_a_password() {
     run(&soil, &typed("hunter2"), &no);
     let q = no.last();
     assert_eq!(q.content, None);
+    assert!(q.text().contains("\nControl: a password field\n"));
     assert_eq!(q.app.as_deref(), Some("Notes"));
     assert!(!q.text().contains("hunter2"));
     desktop.with(|s| s.focused.element = None);
@@ -371,7 +372,19 @@ fn the_question_shows_the_target_but_never_a_password() {
     };
     run(&soil, &risky, &no);
     assert_eq!(no.last().content.as_deref(), Some("hello"));
-    assert_eq!(no.last().control.as_deref(), Some("unknown"));
+    assert!(no.last().text().contains("\nControl: unknown\n"));
+    desktop.with(|s| {
+        s.focused.element = Some(Element {
+            role: Role::Text,
+            ..Element::default()
+        });
+    });
+    run(&soil, &risky, &no);
+    let text = no.last().text();
+    assert!(
+        text.contains("\nControl: a text field without a name\n"),
+        "{text}"
+    );
 }
 
 #[test]

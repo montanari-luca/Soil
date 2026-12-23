@@ -12,12 +12,12 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::ask::{Answer, Asker, Question};
+use crate::ask::{Answer, Asker, Control, Question};
 use crate::desktop::{Button, Claim, Desktop, Direction, Installed, Target, Window};
 use crate::frame::{Change, Encoded, Frame, ImageFormat};
 use crate::geometry::{Point, Rect, View};
 use crate::keys::{Chord, Key, Modifier};
-use crate::policy::{self, Deed, Facts, Mode, clip};
+use crate::policy::{self, Deed, Facts, Mode, Role, clip};
 use crate::takeover::{CornerWatch, Rest, RestWatch, moved_by_user};
 use crate::tools::{Action, ActionCall};
 
@@ -828,9 +828,10 @@ impl Soil {
             app: target.app.as_ref().map(|a| a.name.clone()),
             window: target.window.as_ref().map(|w| w.title.clone()),
             control: touches_screen.then(|| match &target.element {
-                Some(e) if e.secure => "a password field".into(),
-                Some(e) if !e.label.trim().is_empty() => e.label.clone(),
-                _ => "unknown".into(),
+                Some(e) if e.secure => Control::Password,
+                Some(e) if !e.label.trim().is_empty() => Control::Named(e.label.clone()),
+                Some(e) if e.role == Role::Text => Control::NamelessText,
+                _ => Control::Unknown,
             }),
             content,
             reasons,

@@ -65,14 +65,35 @@ impl Asker for Nobody {
     }
 }
 
+/// What an action would press or type into, as far as the OS says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Control {
+    Named(String),
+    Password,
+    NamelessText,
+    Unknown,
+}
+
+impl Control {
+    /// Only a name the app gave stands in quotes. The rest are Soil's words.
+    fn text(&self) -> String {
+        match self {
+            Control::Named(name) => format!("\"{}\"", clip(name, 80)),
+            Control::Password => "a password field".into(),
+            Control::NamelessText => "a text field without a name".into(),
+            Control::Unknown => "unknown".into(),
+        }
+    }
+}
+
 /// What the user reads. Soil's own facts come first; the agent's words are marked as such.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Question {
     pub action: String,
     pub app: Option<String>,
     pub window: Option<String>,
-    /// The control's label, or `None` when the OS didn't say.
-    pub control: Option<String>,
+    /// `None` when the action touches no control.
+    pub control: Option<Control>,
     /// Text about to be typed or copied. `None` when there is none, or it is for a password field.
     pub content: Option<String>,
     pub reasons: Vec<String>,
@@ -107,7 +128,7 @@ impl Question {
             _ => lines.push("App: unknown".into()),
         }
         if let Some(control) = &self.control {
-            lines.push(format!("Control: \"{}\"", clip(control, 80)));
+            lines.push(format!("Control: {}", control.text()));
         }
         if let Some(content) = &self.content {
             let count = content.chars().count();
@@ -131,7 +152,7 @@ mod tests {
             action: "Click (left)".into(),
             app: Some("Mail".into()),
             window: Some("New Message".into()),
-            control: Some("Send".into()),
+            control: Some(Control::Named("Send".into())),
             content: None,
             reasons: vec!["it presses \"Send\"".into()],
             intent: "Send the report".into(),
