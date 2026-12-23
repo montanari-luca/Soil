@@ -172,33 +172,42 @@ fn find(image: &RgbaImage, square: Square) -> Option<(f64, f64)> {
             }
         })
     };
-    // Only solid areas count, not single pixels of the same color elsewhere on the screen.
-    const SOLID: u32 = 12;
-    let (mut left, mut top, mut right, mut bottom) = (u32::MAX, u32::MAX, 0, 0);
-    for y in SOLID..image.height() {
-        for x in SOLID..image.width() {
-            let corners = [
-                (x, y),
-                (x - SOLID, y),
-                (x, y - SOLID),
-                (x - SOLID, y - SOLID),
-            ];
-            if corners.into_iter().all(|(x, y)| close(x, y)) && close(x - SOLID / 2, y - SOLID / 2)
-            {
-                left = left.min(x - SOLID);
-                top = top.min(y - SOLID);
-                right = right.max(x);
-                bottom = bottom.max(y);
+    let (width, height) = image.dimensions();
+    let mut visited = vec![false; (width * height) as usize];
+    let mut largest = None;
+    for start in 0..width * height {
+        // One area of touching pixels at a time: a desktop has other red things, like the badges in a Dock.
+        let (mut left, mut top, mut right, mut bottom) = (u32::MAX, u32::MAX, 0, 0);
+        let mut pixels = 0_u32;
+        let mut next = vec![(start % width, start / width)];
+        while let Some((x, y)) = next.pop() {
+            let visited = &mut visited[(y * width + x) as usize];
+            if *visited || !close(x, y) {
+                continue;
             }
+            *visited = true;
+            pixels += 1;
+            (left, right) = (left.min(x), right.max(x));
+            (top, bottom) = (top.min(y), bottom.max(y));
+            next.extend((x > 0).then(|| (x - 1, y)));
+            next.extend((y > 0).then(|| (x, y - 1)));
+            next.extend((x + 1 < width).then_some((x + 1, y)));
+            next.extend((y + 1 < height).then_some((x, y + 1)));
+        }
+        if pixels == 0 {
+            continue;
+        }
+        let (across, down) = (right - left + 1, bottom - top + 1);
+        let solid = f64::from(pixels) >= 0.95 * f64::from(across * down);
+        if across >= 12 && across.abs_diff(down) <= 3 && solid {
+            let middle = (
+                f64::from(left) + f64::from(across) / 2.0,
+                f64::from(top) + f64::from(down) / 2.0,
+            );
+            largest = largest.max(Some((pixels, middle.0 as u32, middle.1 as u32)));
         }
     }
-    if left == u32::MAX {
-        return None;
-    }
-    let (width, height) = (f64::from(right - left) + 1.0, f64::from(bottom - top) + 1.0);
-    // Something else of this color would stretch the area beyond a square.
-    ((width - height).abs() <= 3.0)
-        .then(|| (f64::from(left) + width / 2.0, f64::from(top) + height / 2.0))
+    largest.map(|(_, x, y)| (f64::from(x), f64::from(y)))
 }
 
 fn drain(seen: &Receiver<Seen>) -> Vec<Seen> {
